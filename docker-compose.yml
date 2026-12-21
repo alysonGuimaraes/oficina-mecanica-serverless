@@ -1,0 +1,55 @@
+name: autogarage-auth-local
+
+# Ephemeral test environment for the customer authentication function: PostgreSQL + function.
+# The database image is built from the oficina-mecanica-db repository (Dockerfile): it applies the
+# schema (migrations) and the local test data on the first start. The function reads customers with
+# the database user of the local image (postgres); the read-only user exists only in the cloud.
+# DB_REPO_CONTEXT overrides the source, for example a branch (...git#branch) or a local checkout for testing.
+# Start with:   docker compose up --build -d
+# Reset data:   docker compose down && docker compose up --build -d
+# The values below are throwaway test values, not secrets. Never reuse them in production.
+
+services:
+  db:
+    container_name: autogarage-auth-db
+    build:
+      context: ${DB_REPO_CONTEXT:-https://github.com/alysonGuimaraes/oficina-mecanica-db.git#main}
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=autogarage
+      # Local seed only (local-seed.sh in the db image). The pepper is not used by the function.
+      - LOCAL_SEED_PEPPER=compose-test-pepper
+      - LOCAL_SEED_TEST_PASSWORD=Teste@123
+      - LOCAL_SEED_ADMIN_EMAIL=admin@autogarage.local
+      - LOCAL_SEED_ADMIN_PASSWORD=Admin@123456
+    tmpfs:
+      - /var/lib/postgresql/data
+    # TCP check: passes only after the init scripts (migrations and seed) have finished.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d autogarage"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  auth-customer:
+    container_name: autogarage-auth-customer
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      - CUSTOMER_TOKEN_ISSUER=http://localhost:8080
+      # env:// reads the value from the environment. Local only: in the cloud these are Secret Manager resource names.
+      - CUSTOMER_JWT_KEY_SECRET=env://CUSTOMER_JWT_KEY
+      - CUSTOMER_JWT_KEY=chave-local-de-teste-com-pelo-menos-32-caracteres
+      - DB_HOST=db
+      - DB_PORT=5432
+      - DB_USER=postgres
+      - DB_PASSWORD_SECRET=env://DB_PASSWORD
+      - DB_PASSWORD=postgres
+    restart: unless-stopped
