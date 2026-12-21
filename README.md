@@ -1,1 +1,201 @@
 # oficina-mecanica-serverless
+
+Funções serverless do projeto Oficina Mecânica, executadas no Cloud Functions (gen2, Python 3.15).
+
+Este repositório faz parte de um conjunto de quatro:
+
+| Repositório | Conteúdo |
+|---|---|
+| [oficina-mecanica-api](https://github.com/alysonGuimaraes/oficina-mecanica-api) | Código da API e manifestos Kubernetes da aplicação |
+| [oficina-mecanica-infra](https://github.com/alysonGuimaraes/oficina-mecanica-infra) | Terraform da rede, do GKE, do Artifact Registry, do Cloud SQL e do Gateway |
+| [oficina-mecanica-db](https://github.com/alysonGuimaraes/oficina-mecanica-db) | Migrations em SQL, seeds e usuários do banco |
+| oficina-mecanica-serverless | Este repositório |
+
+## Funções
+
+### `auth_customer`: autenticação de cliente por CPF
+
+O API Gateway encaminha `POST /auth/cliente` para esta função.
+
+**Contrato**
+
+| Situação | Resposta |
+|---|---|
+| Cliente ativo, com CPF válido | `200` com `access_token` (JWT HS256), `token_type: Bearer` e `expires_in` |
+| CPF com dígitos verificadores inválidos, inexistente ou de cliente inativo | `401` com `{"error": "invalid_credentials"}`, igual nos três casos |
+| Corpo sem o campo `cpf` em texto, ou JSON inválido | `400` |
+| Método diferente de `POST` | `405` |
+
+O token de cliente tem `iss` igual à URL da função, `aud: autogarage-customer`, `role: CUSTOMER` e `sub` com o identificador do cliente. A API valida esse token pelo par issuer e audience. A função assina só com a chave de cliente, que não permite emitir token de funcionário.
+
+**Dados e acesso**
+
+- Consulta a tabela `customers` com o usuário `autogarage_readonly`, por CPF, filtrando `DocumentType = 1` (CPF) e `Status = 1` (ativo).
+- A chave JWT e a senha do banco vêm do Secret Manager. O ambiente guarda só os nomes dos recursos.
+- Nenhum CPF é gravado em log nem devolvido na resposta.
+
+**Configuração (variáveis de ambiente)**
+
+| Variável | Obrigatória | Descrição |
+|---|---|---|
+| `CUSTOMER_TOKEN_ISSUER` | sim | URL da função, usada como `iss` |
+| `CUSTOMER_JWT_KEY_SECRET` | sim | Recurso do Secret Manager com a chave de assinatura (`env://NOME` só para teste local) |
+| `DB_HOST` | sim | IP privado do Cloud SQL |
+| `DB_PASSWORD_SECRET` | sim | Recurso do Secret Manager com a senha do usuário do banco (`env://NOME` só para teste local) |
+| `CUSTOMER_TOKEN_TTL_MINUTES` | não (padrão 60) | Validade do token |
+| `DB_PORT` | não (padrão 5432) | Porta do banco |
+| `DB_NAME` | não (padrão `autogarage`) | Nome do banco |
+| `DB_USER` | não (padrão `autogarage_readonly`) | Usuário do banco |
+
+### Estrutura
+
+```
+main.py                         ponto de entrada (auth_customer) e montagem das dependências
+src/auth_customer/
+├── cpf.py                      formato e dígitos verificadores do CPF
+├── tokens.py                   emissão do JWT de cliente
+├── customers.py                consulta do cliente ativo pelo CPF (PostgreSQL)
+├── service.py                  caso de uso: validar CPF, consultar, emitir token
+├── http.py                     contrato HTTP (status e corpo)
+├── config.py                   configuração a partir do ambiente
+└── secrets.py                  leitura de segredos do Secret Manager
+tests/unit/                     regras de CPF, token, caso de uso e HTTP (sem banco)
+tests/integration/              consulta real contra PostgreSQL 15 com as migrations do repositório de banco
+```
+
+### Testes
+
+```bash
+python -m venv .venv
+.venv/Scripts/pip install -r requirements-dev.txt   # Windows; em Linux/macOS: .venv/bin/pip
+.venv/Scripts/python -m pytest                       # Windows; em Linux/macOS: .venv/bin/python -m pytest
+```
+
+Os testes de integração sobem um PostgreSQL 15 com o Testcontainers, por isso precisam de Docker. Eles leem as migrations de `DB_MIGRATIONS_DIR`, que por padrão é `../oficina-mecanica-db/migrations`. Se a pasta não existir, esses testes são pulados.
+
+### Testar localmente
+
+Pré-requisitos: Docker (para o banco e para a função). Para os testes automatizados também é preciso Python 3.15.
+
+#### 1. Docker compose (recomendado)
+
+O `docker-compose.yml` sobe o banco e a função juntos, como no compose da API. O banco é construído a partir do repositório `oficina-mecanica-db`, com o schema e os dados de teste. A função usa o `Dockerfile` (a mesma versão de Python do runtime). Não é usado no deploy.
+
+```powershell
+$env:DB_REPO_CONTEXT = "../oficina-mecanica-db"
+docker compose up --build -d
+```
+
+Em Git Bash: `DB_REPO_CONTEXT=../oficina-mecanica-db docker compose up --build -d`.
+
+- Sem `DB_REPO_CONTEXT`, o banco é construído da branch `main` do GitHub. Isso só funciona depois que o `Dockerfile` do repositório de banco estiver na `main`.
+- Para testar outra branch do banco: `DB_REPO_CONTEXT=https://github.com/alysonGuimaraes/oficina-mecanica-db.git#feat/local-seed-initdb`.
+
+Confira se subiu. O `db` deve estar `healthy`, e o log deve mostrar `local seed applied`:
+
+```powershell
+docker compose ps
+docker compose logs db | Select-String "local seed applied"
+```
+
+A primeira execução demora, porque constrói as duas imagens. A função fica em `http://localhost:8080`. O banco não publica porta no host.
+
+Chamada de teste, com `curl` (Git Bash, Linux ou macOS):
+
+```bash
+curl -i -X POST http://localhost:8080/ -H "Content-Type: application/json" -d '{"cpf":"529.982.247-25"}'
+```
+
+| Caso | Requisição | Resultado esperado |
+|---|---|---|
+| Cliente ativo | `{"cpf":"529.982.247-25"}` | `200` com `access_token` |
+| Dígitos verificadores errados | `{"cpf":"529.982.247-26"}` | `401` `invalid_credentials` |
+| CPF inexistente | `{"cpf":"123.456.789-09"}` | `401` `invalid_credentials` |
+| Cliente inativo | `{"cpf":"390.533.447-05"}` (depois do passo abaixo) | `401` `invalid_credentials` |
+| Corpo sem `cpf` | `{}` | `400` `invalid_request` |
+| Método `GET` | `curl -i http://localhost:8080/` | `405` `method_not_allowed` |
+
+Clientes do seed local: `52998224725` (ativo), `39053344705` e `11144477735`. Para o caso de cliente inativo, desative o `39053344705` no banco do compose:
+
+```bash
+docker compose exec -T db psql -U postgres -d autogarage -c "UPDATE customers SET \"Status\" = 0 WHERE \"Document\" = '39053344705';"
+```
+
+Para alterar dados de forma interativa: `docker compose exec db psql -U postgres -d autogarage`. Para reiniciar com dados novos: `docker compose down` seguido de `docker compose up --build -d`.
+
+Para encerrar: `docker compose down`. Isso apaga o banco, porque ele fica em `tmpfs`.
+
+Para conferir o token, decodifique-o com a chave local (`CUSTOMER_JWT_KEY` precisa estar definida no ambiente, com o mesmo valor do compose: `chave-local-de-teste-com-pelo-menos-32-caracteres`):
+
+```powershell
+$env:TOKEN = "<access_token retornado>"
+.\.venv\Scripts\python -c "import jwt, os; print(jwt.decode(os.environ['TOKEN'], os.environ['CUSTOMER_JWT_KEY'], algorithms=['HS256'], audience='autogarage-customer', issuer='http://localhost:8080'))"
+```
+
+#### 2. Testes automatizados
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\pip install -r requirements-dev.txt
+.\.venv\Scripts\python -m pytest tests/unit
+.\.venv\Scripts\python -m pytest tests/integration
+```
+
+Em Linux ou macOS: `python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt`, depois `.venv/bin/python -m pytest tests/unit`.
+
+Os testes unitários não precisam de Docker nem de banco. Os de integração sobem um PostgreSQL 15 com as migrations de `DB_MIGRATIONS_DIR` (padrão `../oficina-mecanica-db/migrations`) e precisam do Docker em execução.
+
+#### 3. Execução direta, sem compose
+
+Use se preferir rodar a função na máquina, fora de container.
+
+Banco local, a partir da imagem do repositório `oficina-mecanica-db`:
+
+```powershell
+docker build -t autogarage-db-local ..\oficina-mecanica-db
+docker run -d --name autogarage-db-func -p 5433:5432 `
+  -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=autogarage `
+  -e LOCAL_SEED_PEPPER=compose-test-pepper -e LOCAL_SEED_TEST_PASSWORD=Teste@123 `
+  -e LOCAL_SEED_ADMIN_EMAIL=admin@autogarage.local -e LOCAL_SEED_ADMIN_PASSWORD=Admin@123456 `
+  autogarage-db-local
+```
+
+A porta 5433 do host é usada de propósito: se você tem um PostgreSQL instalado na máquina, ele já ocupa a 5432, e a conexão iria para ele, não para o container.
+
+Função, com os segredos vindos de variáveis de ambiente no formato `env://NOME`. Esse formato só existe para teste local. Na nuvem, a função usa nomes de recursos do Secret Manager:
+
+```powershell
+$env:CUSTOMER_TOKEN_ISSUER = "http://localhost:8080"
+$env:CUSTOMER_JWT_KEY_SECRET = "env://CUSTOMER_JWT_KEY"
+$env:CUSTOMER_JWT_KEY = "chave-local-de-teste-com-pelo-menos-32-caracteres"
+$env:DB_HOST = "localhost"
+$env:DB_PORT = "5433"
+$env:DB_USER = "postgres"
+$env:DB_PASSWORD_SECRET = "env://DB_PASSWORD"
+$env:DB_PASSWORD = "postgres"
+.\.venv\Scripts\python -m functions_framework --target auth_customer --port 8080 --debug
+```
+
+Os casos da tabela do passo 1 valem igual. A imagem local não cria o usuário `autogarage_readonly`, então a função é testada com `postgres`. Para desativar o cliente inativo: `docker exec autogarage-db-func psql -U postgres -d autogarage -c "UPDATE customers SET \"Status\" = 0 WHERE \"Document\" = '39053344705';"`.
+
+Para encerrar: `docker rm -f autogarage-db-func`.
+
+### Deploy
+
+Ainda não feito. Faltam, no repositório de infraestrutura: a conta de serviço da função, o VPC Access Connector, as permissões de `secretAccessor` nos dois segredos, a permissão de invocação para a conta do Gateway e o usuário somente leitura restrito a `customers`. Depois disso, o deploy segue a forma:
+
+```bash
+gcloud functions deploy auth-customer --gen2 --runtime=python315 --region=us-central1 \
+  --source=. --entry-point=auth_customer --trigger-http --no-allow-unauthenticated \
+  --service-account=<conta-da-funcao> --vpc-connector=<conector> --egress-settings=private-ranges-only \
+  --set-env-vars=CUSTOMER_TOKEN_ISSUER=<url>,DB_HOST=<ip-privado>,CUSTOMER_JWT_KEY_SECRET=<recurso>,DB_PASSWORD_SECRET=<recurso>
+```
+
+### Pendências desta função
+
+- **Permissão do usuário somente leitura:** o `grants.sql` do repositório de banco dá `SELECT` em todas as tabelas. A permissão deve ser restringida a `customers`. Corrigir antes do deploy.
+- **Notificações:** a função de envio ainda não existe. Depende da tabela `outbox` na API.
+
+## Licença
+
+MIT. Veja [LICENSE](LICENSE).
