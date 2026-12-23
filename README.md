@@ -30,7 +30,7 @@ O token de cliente tem `iss` igual à URL da função, `aud: autogarage-customer
 
 **Dados e acesso**
 
-- Consulta a tabela `customers` com o usuário `autogarage_readonly`, por CPF, filtrando `DocumentType = 1` (CPF) e `Status = 1` (ativo).
+- Consulta a tabela `customers` com o usuário `autogarage_customer_auth`, por CPF, filtrando `DocumentType = 1` (CPF) e `Status = 1` (ativo).
 - A chave JWT e a senha do banco vêm do Secret Manager. O ambiente guarda só os nomes dos recursos.
 - Nenhum CPF é gravado em log nem devolvido na resposta.
 
@@ -45,7 +45,7 @@ O token de cliente tem `iss` igual à URL da função, `aud: autogarage-customer
 | `CUSTOMER_TOKEN_TTL_MINUTES` | não (padrão 60) | Validade do token |
 | `DB_PORT` | não (padrão 5432) | Porta do banco |
 | `DB_NAME` | não (padrão `autogarage`) | Nome do banco |
-| `DB_USER` | não (padrão `autogarage_readonly`) | Usuário do banco |
+| `DB_USER` | não (padrão `autogarage_customer_auth`) | Usuário do banco |
 
 ### `auth_employee`: autenticação de funcionário por e-mail e senha
 
@@ -216,7 +216,7 @@ $env:DB_PASSWORD = "postgres"
 .\.venv\Scripts\python -m functions_framework --target auth_customer --port 8080 --debug
 ```
 
-Os casos da tabela do passo 1 valem igual. A imagem local não cria o usuário `autogarage_readonly`, então a função é testada com `postgres`. Para desativar o cliente inativo: `docker exec autogarage-db-func psql -U postgres -d autogarage -c "UPDATE customers SET \"Status\" = 0 WHERE \"Document\" = '39053344705';"`.
+Os casos da tabela do passo 1 valem igual. A imagem local não cria o usuário `autogarage_customer_auth`, então a função é testada com `postgres`. Para desativar o cliente inativo: `docker exec autogarage-db-func psql -U postgres -d autogarage -c "UPDATE customers SET \"Status\" = 0 WHERE \"Document\" = '39053344705';"`.
 
 **Login de funcionário (`auth_employee`)**
 
