@@ -1,6 +1,6 @@
 import pytest
 
-from src.auth_customer import secrets
+from src.common import secrets
 
 
 @pytest.fixture(autouse=True)

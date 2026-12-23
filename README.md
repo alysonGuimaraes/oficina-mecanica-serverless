@@ -47,10 +47,42 @@ O token de cliente tem `iss` igual à URL da função, `aud: autogarage-customer
 | `DB_NAME` | não (padrão `autogarage`) | Nome do banco |
 | `DB_USER` | não (padrão `autogarage_readonly`) | Usuário do banco |
 
+### `auth_employee`: autenticação de funcionário por e-mail e senha
+
+Substitui o `POST /auth/login` da API, que fica depreciado durante a transição. A API valida o token emitido aqui e não emite mais tokens de funcionário depois do corte.
+
+| Item | Valor |
+|---|---|
+| Entrada | `POST` com JSON `{"email": "...", "password": "..."}` |
+| Sucesso | `200` com `access_token`, `token_type` = `Bearer` e `expires_in` (segundos) |
+| Falha | `401` com `{"error": "invalid_credentials"}`, igual para senha errada, e-mail inexistente e funcionário inativo |
+| Corpo inválido | `400` com `{"error": "invalid_request"}` |
+| Método diferente de `POST` | `405` |
+
+O token traz `iss` (a URL da própria função), `aud = autogarage-api`, `sub` (id do funcionário), `email`, `role` (`MECHANIC`, `ATTENDANT` ou `ADMIN`), `iat`, `exp` e `jti`. A senha é conferida com SHA-512 de (senha + pepper), o mesmo algoritmo da API. O e-mail é comparado sem diferenciar maiúsculas.
+
+**Dados:** lê a tabela `employees` com o usuário `autogarage_employee_auth`, que tem `SELECT` só nessa tabela.
+
+**Configuração:**
+
+| Variável | Obrigatória | Descrição |
+|---|---|---|
+| `EMPLOYEE_TOKEN_ISSUER` | sim | URL da própria função (vira o `iss` do token) |
+| `EMPLOYEE_JWT_KEY_SECRET` | sim | Recurso do Secret Manager com a chave de assinatura de funcionário |
+| `PASSWORD_PEPPER_SECRET` | sim | Recurso do Secret Manager com o pepper das senhas (o mesmo `PASSWORD_ADDITIONAL_KEY` da API) |
+| `DB_HOST` | sim | Endereço do Cloud SQL |
+| `DB_PASSWORD_SECRET` | sim | Recurso do Secret Manager com a senha de `autogarage_employee_auth` |
+| `EMPLOYEE_TOKEN_TTL_MINUTES` | não (padrão 15) | Validade do token |
+| `DB_PORT`, `DB_NAME`, `DB_USER` | não | Padrões: `5432`, `autogarage`, `autogarage_employee_auth` |
+
+A entrada da função é `auth_employee`. Os segredos aceitam o formato `env://NOME` apenas para teste local, como na `auth_customer`.
+
 ### Estrutura
 
 ```
-main.py                         ponto de entrada (auth_customer) e montagem das dependências
+main.py                         pontos de entrada (auth_customer e auth_employee) e montagem das dependências
+src/common/                     leitura de segredos e emissão de JWT, compartilhadas
+src/auth_employee/              autenticação de funcionário (credenciais, consulta, caso de uso, HTTP)
 src/auth_customer/
 ├── cpf.py                      formato e dígitos verificadores do CPF
 ├── tokens.py                   emissão do JWT de cliente

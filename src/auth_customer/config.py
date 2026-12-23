@@ -28,7 +28,7 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
-        ttl = int(os.environ.get("CUSTOMER_TOKEN_TTL_MINUTES", "60"))
+        ttl = int(os.environ.get("CUSTOMER_TOKEN_TTL_MINUTES", "15"))
         if ttl <= 0:
             raise RuntimeError("CUSTOMER_TOKEN_TTL_MINUTES deve ser um inteiro positivo")
         return cls(
