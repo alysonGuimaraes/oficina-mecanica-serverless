@@ -111,7 +111,7 @@ Pré-requisitos: Docker (para o banco e para a função). Para os testes automat
 
 #### 1. Docker compose (recomendado)
 
-O `docker-compose.yml` sobe o banco e a função juntos, como no compose da API. O banco é construído a partir do repositório `oficina-mecanica-db`, com o schema e os dados de teste. A função usa o `Dockerfile` (a mesma versão de Python do runtime). Não é usado no deploy.
+O `docker-compose.yml` sobe o banco e as duas funções juntas: `auth_customer` em `http://localhost:8080` e `auth_employee` em `http://localhost:8081`. Todas usam o mesmo banco, como no compose da API. O banco é construído a partir do repositório `oficina-mecanica-db`, com o schema e os dados de teste. A função usa o `Dockerfile` (a mesma versão de Python do runtime). Não é usado no deploy.
 
 ```powershell
 $env:DB_REPO_CONTEXT = "../oficina-mecanica-db"
@@ -130,7 +130,15 @@ docker compose ps
 docker compose logs db | Select-String "local seed applied"
 ```
 
-A primeira execução demora, porque constrói as duas imagens. A função fica em `http://localhost:8080`. O banco não publica porta no host.
+A primeira execução demora, porque constrói as imagens. O banco não publica porta no host.
+
+Login de funcionário, na função `auth_employee` (porta 8081):
+
+```bash
+curl -i -X POST http://localhost:8081/ -H "Content-Type: application/json" -d '{"email":"mecanico@autogarage.local","password":"Teste@123"}'
+```
+
+Resposta esperada: `200` com `access_token`. Os casos de erro do login de funcionário estão na seção 3.
 
 Chamada de teste, com `curl` (Git Bash, Linux ou macOS):
 
@@ -209,6 +217,45 @@ $env:DB_PASSWORD = "postgres"
 ```
 
 Os casos da tabela do passo 1 valem igual. A imagem local não cria o usuário `autogarage_readonly`, então a função é testada com `postgres`. Para desativar o cliente inativo: `docker exec autogarage-db-func psql -U postgres -d autogarage -c "UPDATE customers SET \"Status\" = 0 WHERE \"Document\" = '39053344705';"`.
+
+**Login de funcionário (`auth_employee`)**
+
+O compose já sobe a função de funcionário (passo 1). Para rodar fora do compose, use o mesmo banco do passo acima e rode `auth_employee` na porta 8081, em outro terminal:
+
+```powershell
+$env:EMPLOYEE_TOKEN_ISSUER = "http://localhost:8081"
+$env:EMPLOYEE_JWT_KEY_SECRET = "env://EMPLOYEE_JWT_KEY"
+$env:EMPLOYEE_JWT_KEY = "chave-local-funcionario-com-pelo-menos-32-bytes"
+$env:PASSWORD_PEPPER_SECRET = "env://PASSWORD_PEPPER"
+$env:PASSWORD_PEPPER = "compose-test-pepper"
+$env:DB_HOST = "localhost"
+$env:DB_PORT = "5433"
+$env:DB_USER = "postgres"
+$env:DB_PASSWORD_SECRET = "env://DB_PASSWORD"
+$env:DB_PASSWORD = "postgres"
+.\.venv\Scripts\python -m functions_framework --target auth_employee --port 8081 --debug
+```
+
+`PASSWORD_PEPPER` precisa ser o mesmo valor de `LOCAL_SEED_PEPPER` do banco (`compose-test-pepper`). Se for diferente, nenhuma senha do seed é aceita.
+
+Login com o mecânico de teste:
+
+```bash
+curl -i -X POST http://localhost:8081/ -H "Content-Type: application/json" -d '{"email":"mecanico@autogarage.local","password":"Teste@123"}'
+```
+
+Resposta esperada: `200` com `access_token`, `token_type` = `Bearer` e `expires_in` = 900. Para guardar só o token, em Git Bash com `jq` instalado: `TOKEN=$(curl -s -X POST http://localhost:8081/ -H "Content-Type: application/json" -d '{"email":"mecanico@autogarage.local","password":"Teste@123"}' | jq -r .access_token)`.
+
+| Caso | Corpo | Resultado esperado |
+|---|---|---|
+| Mecânico ativo | `{"email":"mecanico@autogarage.local","password":"Teste@123"}` | `200` com `access_token` |
+| Senha errada | `{"email":"mecanico@autogarage.local","password":"errada"}` | `401` `invalid_credentials` |
+| Funcionário inativo | `{"email":"atendente.inativo@autogarage.local","password":"Teste@123"}` | `401` `invalid_credentials` |
+| E-mail inexistente | `{"email":"ninguem@autogarage.local","password":"Teste@123"}` | `401` `invalid_credentials` |
+| Sem `password` | `{"email":"mecanico@autogarage.local"}` | `400` `invalid_request` |
+| Método `GET` | `curl -i http://localhost:8081/` | `405` `method_not_allowed` |
+
+As senhas são de teste local e não valem em nenhum outro ambiente.
 
 Para encerrar: `docker rm -f autogarage-db-func`.
 

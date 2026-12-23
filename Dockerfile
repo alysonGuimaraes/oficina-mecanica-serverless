@@ -17,4 +17,6 @@ RUN useradd --system --uid 10001 functions
 USER functions
 
 EXPOSE 8080
-CMD ["sh", "-c", "exec python -m functions_framework --target auth_customer --port ${PORT}"]
+# FUNCTION_TARGET escolhe a função servida pelo container (auth_customer ou auth_employee).
+ENV FUNCTION_TARGET=auth_customer
+CMD ["sh", "-c", "exec python -m functions_framework --target ${FUNCTION_TARGET} --port ${PORT}"]
