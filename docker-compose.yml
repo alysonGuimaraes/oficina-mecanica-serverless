@@ -1,10 +1,11 @@
 name: autogarage-auth-local
 
-# Ephemeral test environment for the customer authentication function: PostgreSQL + function.
+# Ephemeral test environment for the authentication functions: PostgreSQL + auth_customer + auth_employee.
 # The database image is built from the oficina-mecanica-db repository (Dockerfile): it applies the
 # schema (migrations) and the local test data on the first start. The function reads customers with
 # the database user of the local image (postgres); the read-only user exists only in the cloud.
 # DB_REPO_CONTEXT overrides the source, for example a branch (...git#branch) or a local checkout for testing.
+# Customer:  http://localhost:8080   Employee: http://localhost:8081   (both use the same database)
 # Start with:   docker compose up --build -d
 # Reset data:   docker compose down && docker compose up --build -d
 # The values below are throwaway test values, not secrets. Never reuse them in production.
@@ -47,6 +48,31 @@ services:
       # env:// reads the value from the environment. Local only: in the cloud these are Secret Manager resource names.
       - CUSTOMER_JWT_KEY_SECRET=env://CUSTOMER_JWT_KEY
       - CUSTOMER_JWT_KEY=chave-local-de-teste-com-pelo-menos-32-caracteres
+      - DB_HOST=db
+      - DB_PORT=5432
+      - DB_USER=postgres
+      - DB_PASSWORD_SECRET=env://DB_PASSWORD
+      - DB_PASSWORD=postgres
+    restart: unless-stopped
+
+  auth-employee:
+    container_name: autogarage-auth-employee
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8081:8080"
+    environment:
+      - FUNCTION_TARGET=auth_employee
+      - EMPLOYEE_TOKEN_ISSUER=http://localhost:8081
+      - EMPLOYEE_JWT_KEY_SECRET=env://EMPLOYEE_JWT_KEY
+      - EMPLOYEE_JWT_KEY=chave-local-funcionario-com-pelo-menos-32-bytes
+      - PASSWORD_PEPPER_SECRET=env://PASSWORD_PEPPER
+      # Must match LOCAL_SEED_PEPPER of the db service, or no seeded password is accepted.
+      - PASSWORD_PEPPER=compose-test-pepper
       - DB_HOST=db
       - DB_PORT=5432
       - DB_USER=postgres

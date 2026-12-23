@@ -47,10 +47,42 @@ O token de cliente tem `iss` igual à URL da função, `aud: autogarage-customer
 | `DB_NAME` | não (padrão `autogarage`) | Nome do banco |
 | `DB_USER` | não (padrão `autogarage_readonly`) | Usuário do banco |
 
+### `auth_employee`: autenticação de funcionário por e-mail e senha
+
+Substitui o `POST /auth/login` da API, que fica depreciado durante a transição. A API valida o token emitido aqui e não emite mais tokens de funcionário depois do corte.
+
+| Item | Valor |
+|---|---|
+| Entrada | `POST` com JSON `{"email": "...", "password": "..."}` |
+| Sucesso | `200` com `access_token`, `token_type` = `Bearer` e `expires_in` (segundos) |
+| Falha | `401` com `{"error": "invalid_credentials"}`, igual para senha errada, e-mail inexistente e funcionário inativo |
+| Corpo inválido | `400` com `{"error": "invalid_request"}` |
+| Método diferente de `POST` | `405` |
+
+O token traz `iss` (a URL da própria função), `aud = autogarage-api`, `sub` (id do funcionário), `email`, `role` (`MECHANIC`, `ATTENDANT` ou `ADMIN`), `iat`, `exp` e `jti`. A senha é conferida com SHA-512 de (senha + pepper), o mesmo algoritmo da API. O e-mail é comparado sem diferenciar maiúsculas.
+
+**Dados:** lê a tabela `employees` com o usuário `autogarage_employee_auth`, que tem `SELECT` só nessa tabela.
+
+**Configuração:**
+
+| Variável | Obrigatória | Descrição |
+|---|---|---|
+| `EMPLOYEE_TOKEN_ISSUER` | sim | URL da própria função (vira o `iss` do token) |
+| `EMPLOYEE_JWT_KEY_SECRET` | sim | Recurso do Secret Manager com a chave de assinatura de funcionário |
+| `PASSWORD_PEPPER_SECRET` | sim | Recurso do Secret Manager com o pepper das senhas (o mesmo `PASSWORD_ADDITIONAL_KEY` da API) |
+| `DB_HOST` | sim | Endereço do Cloud SQL |
+| `DB_PASSWORD_SECRET` | sim | Recurso do Secret Manager com a senha de `autogarage_employee_auth` |
+| `EMPLOYEE_TOKEN_TTL_MINUTES` | não (padrão 15) | Validade do token |
+| `DB_PORT`, `DB_NAME`, `DB_USER` | não | Padrões: `5432`, `autogarage`, `autogarage_employee_auth` |
+
+A entrada da função é `auth_employee`. Os segredos aceitam o formato `env://NOME` apenas para teste local, como na `auth_customer`.
+
 ### Estrutura
 
 ```
-main.py                         ponto de entrada (auth_customer) e montagem das dependências
+main.py                         pontos de entrada (auth_customer e auth_employee) e montagem das dependências
+src/common/                     leitura de segredos e emissão de JWT, compartilhadas
+src/auth_employee/              autenticação de funcionário (credenciais, consulta, caso de uso, HTTP)
 src/auth_customer/
 ├── cpf.py                      formato e dígitos verificadores do CPF
 ├── tokens.py                   emissão do JWT de cliente
@@ -79,7 +111,7 @@ Pré-requisitos: Docker (para o banco e para a função). Para os testes automat
 
 #### 1. Docker compose (recomendado)
 
-O `docker-compose.yml` sobe o banco e a função juntos, como no compose da API. O banco é construído a partir do repositório `oficina-mecanica-db`, com o schema e os dados de teste. A função usa o `Dockerfile` (a mesma versão de Python do runtime). Não é usado no deploy.
+O `docker-compose.yml` sobe o banco e as duas funções juntas: `auth_customer` em `http://localhost:8080` e `auth_employee` em `http://localhost:8081`. Todas usam o mesmo banco, como no compose da API. O banco é construído a partir do repositório `oficina-mecanica-db`, com o schema e os dados de teste. A função usa o `Dockerfile` (a mesma versão de Python do runtime). Não é usado no deploy.
 
 ```powershell
 $env:DB_REPO_CONTEXT = "../oficina-mecanica-db"
@@ -98,7 +130,15 @@ docker compose ps
 docker compose logs db | Select-String "local seed applied"
 ```
 
-A primeira execução demora, porque constrói as duas imagens. A função fica em `http://localhost:8080`. O banco não publica porta no host.
+A primeira execução demora, porque constrói as imagens. O banco não publica porta no host.
+
+Login de funcionário, na função `auth_employee` (porta 8081):
+
+```bash
+curl -i -X POST http://localhost:8081/ -H "Content-Type: application/json" -d '{"email":"mecanico@autogarage.local","password":"Teste@123"}'
+```
+
+Resposta esperada: `200` com `access_token`. Os casos de erro do login de funcionário estão na seção 3.
 
 Chamada de teste, com `curl` (Git Bash, Linux ou macOS):
 
@@ -177,6 +217,45 @@ $env:DB_PASSWORD = "postgres"
 ```
 
 Os casos da tabela do passo 1 valem igual. A imagem local não cria o usuário `autogarage_readonly`, então a função é testada com `postgres`. Para desativar o cliente inativo: `docker exec autogarage-db-func psql -U postgres -d autogarage -c "UPDATE customers SET \"Status\" = 0 WHERE \"Document\" = '39053344705';"`.
+
+**Login de funcionário (`auth_employee`)**
+
+O compose já sobe a função de funcionário (passo 1). Para rodar fora do compose, use o mesmo banco do passo acima e rode `auth_employee` na porta 8081, em outro terminal:
+
+```powershell
+$env:EMPLOYEE_TOKEN_ISSUER = "http://localhost:8081"
+$env:EMPLOYEE_JWT_KEY_SECRET = "env://EMPLOYEE_JWT_KEY"
+$env:EMPLOYEE_JWT_KEY = "chave-local-funcionario-com-pelo-menos-32-bytes"
+$env:PASSWORD_PEPPER_SECRET = "env://PASSWORD_PEPPER"
+$env:PASSWORD_PEPPER = "compose-test-pepper"
+$env:DB_HOST = "localhost"
+$env:DB_PORT = "5433"
+$env:DB_USER = "postgres"
+$env:DB_PASSWORD_SECRET = "env://DB_PASSWORD"
+$env:DB_PASSWORD = "postgres"
+.\.venv\Scripts\python -m functions_framework --target auth_employee --port 8081 --debug
+```
+
+`PASSWORD_PEPPER` precisa ser o mesmo valor de `LOCAL_SEED_PEPPER` do banco (`compose-test-pepper`). Se for diferente, nenhuma senha do seed é aceita.
+
+Login com o mecânico de teste:
+
+```bash
+curl -i -X POST http://localhost:8081/ -H "Content-Type: application/json" -d '{"email":"mecanico@autogarage.local","password":"Teste@123"}'
+```
+
+Resposta esperada: `200` com `access_token`, `token_type` = `Bearer` e `expires_in` = 900. Para guardar só o token, em Git Bash com `jq` instalado: `TOKEN=$(curl -s -X POST http://localhost:8081/ -H "Content-Type: application/json" -d '{"email":"mecanico@autogarage.local","password":"Teste@123"}' | jq -r .access_token)`.
+
+| Caso | Corpo | Resultado esperado |
+|---|---|---|
+| Mecânico ativo | `{"email":"mecanico@autogarage.local","password":"Teste@123"}` | `200` com `access_token` |
+| Senha errada | `{"email":"mecanico@autogarage.local","password":"errada"}` | `401` `invalid_credentials` |
+| Funcionário inativo | `{"email":"atendente.inativo@autogarage.local","password":"Teste@123"}` | `401` `invalid_credentials` |
+| E-mail inexistente | `{"email":"ninguem@autogarage.local","password":"Teste@123"}` | `401` `invalid_credentials` |
+| Sem `password` | `{"email":"mecanico@autogarage.local"}` | `400` `invalid_request` |
+| Método `GET` | `curl -i http://localhost:8081/` | `405` `method_not_allowed` |
+
+As senhas são de teste local e não valem em nenhum outro ambiente.
 
 Para encerrar: `docker rm -f autogarage-db-func`.
 

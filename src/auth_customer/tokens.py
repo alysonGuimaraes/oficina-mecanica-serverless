@@ -5,20 +5,13 @@ e nunca emite token de cliente.
 """
 
 import datetime as dt
-import uuid
-from dataclasses import dataclass
 
-import jwt
+from src.common.tokens import ALGORITHM, IssuedToken, issue_token
 
 CUSTOMER_AUDIENCE = "autogarage-customer"
 CUSTOMER_ROLE = "CUSTOMER"
-ALGORITHM = "HS256"
 
-
-@dataclass(frozen=True)
-class IssuedToken:
-    access_token: str
-    expires_in: int
+__all__ = ["ALGORITHM", "CUSTOMER_AUDIENCE", "CUSTOMER_ROLE", "IssuedToken", "issue_customer_token"]
 
 
 def issue_customer_token(
@@ -29,16 +22,12 @@ def issue_customer_token(
     ttl_minutes: int,
     now: dt.datetime,
 ) -> IssuedToken:
-    issued_at = int(now.timestamp())
-    lifetime_seconds = ttl_minutes * 60
-    payload = {
-        "iss": issuer,
-        "aud": CUSTOMER_AUDIENCE,
-        "sub": customer_id,
-        "role": CUSTOMER_ROLE,
-        "iat": issued_at,
-        "exp": issued_at + lifetime_seconds,
-        "jti": str(uuid.uuid4()),
-    }
-    token = jwt.encode(payload, signing_key, algorithm=ALGORITHM)
-    return IssuedToken(access_token=token, expires_in=lifetime_seconds)
+    return issue_token(
+        subject=customer_id,
+        issuer=issuer,
+        audience=CUSTOMER_AUDIENCE,
+        signing_key=signing_key,
+        ttl_minutes=ttl_minutes,
+        now=now,
+        claims={"role": CUSTOMER_ROLE},
+    )
