@@ -38,6 +38,6 @@ class Settings:
             db_host=_required("DB_HOST"),
             db_port=int(os.environ.get("DB_PORT", "5432")),
             db_name=os.environ.get("DB_NAME", "autogarage"),
-            db_user=os.environ.get("DB_USER", "autogarage_readonly"),
+            db_user=os.environ.get("DB_USER", "autogarage_customer_auth"),
             db_password_secret=_required("DB_PASSWORD_SECRET"),
         )
