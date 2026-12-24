@@ -69,7 +69,7 @@ O token traz `iss` (a URL da própria função), `aud = autogarage-api`, `sub` (
 |---|---|---|
 | `EMPLOYEE_TOKEN_ISSUER` | sim | URL da própria função (vira o `iss` do token) |
 | `EMPLOYEE_JWT_KEY_SECRET` | sim | Recurso do Secret Manager com a chave de assinatura de funcionário |
-| `PASSWORD_PEPPER_SECRET` | sim | Recurso do Secret Manager com o pepper das senhas (o mesmo `PASSWORD_ADDITIONAL_KEY` da API) |
+| `PASSWORD_PEPPER_SECRET` | sim | Recurso do Secret Manager com o pepper das senhas, o mesmo valor que a API lê. Em produção: `projects/<projeto>/secrets/autogarage-password-pepper/versions/latest` |
 | `DB_HOST` | sim | Endereço do Cloud SQL |
 | `DB_PASSWORD_SECRET` | sim | Recurso do Secret Manager com a senha de `autogarage_employee_auth` |
 | `EMPLOYEE_TOKEN_TTL_MINUTES` | não (padrão 15) | Validade do token |
