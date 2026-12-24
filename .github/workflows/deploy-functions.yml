@@ -1,0 +1,110 @@
+name: Deploy functions
+
+# Deploys one authentication function. The Cloud Function service accounts, the VPC Access Connector
+# and the Secret Manager permissions are created by oficina-mecanica-infra; this workflow only deploys code
+# and configuration. Run the infra and db workflows before the first deploy.
+on:
+  workflow_dispatch:
+    inputs:
+      function:
+        description: "Function to deploy"
+        type: choice
+        required: true
+        options:
+          - auth-customer
+          - auth-employee
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  REGION: ${{ vars.GCP_REGION }}
+  RUNTIME: python315
+  CONNECTOR: autogarage-connector
+  DB_INSTANCE: autogarage-db-instance
+  DB_NAME: autogarage
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Unit tests
+        run: |
+          python3 -m venv .venv-ci
+          .venv-ci/bin/pip install --quiet -r requirements-dev.txt
+          .venv-ci/bin/python -m pytest -q tests/unit
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
+
+      - name: Deploy the function
+        env:
+          FUNCTION: ${{ inputs.function }}
+          GCP_PROJECT: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          export CLOUDSDK_CORE_PROJECT="$GCP_PROJECT"
+          PROJECT_SECRETS="projects/$GCP_PROJECT/secrets"
+
+          # Each function has its own service account, secrets and database user (names created by infra and db).
+          case "$FUNCTION" in
+            auth-customer)
+              ENTRY=auth_customer
+              ISSUER_VAR=CUSTOMER_TOKEN_ISSUER
+              ENV_VARS="DB_USER=autogarage_customer_auth"
+              ENV_VARS="$ENV_VARS,CUSTOMER_JWT_KEY_SECRET=$PROJECT_SECRETS/autogarage-jwt-customer-key/versions/latest"
+              ENV_VARS="$ENV_VARS,DB_PASSWORD_SECRET=$PROJECT_SECRETS/autogarage-db-customer-auth-password/versions/latest"
+              ;;
+            auth-employee)
+              ENTRY=auth_employee
+              ISSUER_VAR=EMPLOYEE_TOKEN_ISSUER
+              ENV_VARS="DB_USER=autogarage_employee_auth"
+              ENV_VARS="$ENV_VARS,EMPLOYEE_JWT_KEY_SECRET=$PROJECT_SECRETS/autogarage-jwt-employee-key/versions/latest"
+              ENV_VARS="$ENV_VARS,PASSWORD_PEPPER_SECRET=$PROJECT_SECRETS/autogarage-password-pepper/versions/latest"
+              ENV_VARS="$ENV_VARS,DB_PASSWORD_SECRET=$PROJECT_SECRETS/autogarage-db-employee-auth-password/versions/latest"
+              ;;
+            *)
+              echo "::error::Unknown function: $FUNCTION"
+              exit 1
+              ;;
+          esac
+
+          SERVICE_ACCOUNT="$FUNCTION@$GCP_PROJECT.iam.gserviceaccount.com"
+          DB_HOST=$(gcloud sql instances describe "$DB_INSTANCE" --format='value(ipAddresses[0].ipAddress)')
+          if [ -z "$DB_HOST" ]; then
+            echo "::error::Could not read the Cloud SQL address. Run oficina-mecanica-infra first."
+            exit 1
+          fi
+
+          gcloud functions deploy "$FUNCTION" --gen2 --runtime="$RUNTIME" --region="$REGION" \
+            --source=. --entry-point="$ENTRY" --trigger-http --no-allow-unauthenticated \
+            --service-account="$SERVICE_ACCOUNT" --vpc-connector="$CONNECTOR" \
+            --egress-settings=private-ranges-only \
+            --set-env-vars="DB_HOST=$DB_HOST,DB_NAME=$DB_NAME,$ENV_VARS"
+
+          # The token issuer is this function's own URL. The URL only exists after the first deploy, so it is
+          # written with a service update, which does not rebuild the code.
+          URI=$(gcloud functions describe "$FUNCTION" --gen2 --region="$REGION" --format='value(serviceConfig.uri)')
+          if [ -z "$URI" ]; then
+            echo "::error::Could not read the URL of $FUNCTION after the deploy."
+            exit 1
+          fi
+          gcloud run services update "$FUNCTION" --region="$REGION" --update-env-vars="$ISSUER_VAR=$URI"
+          echo "$ISSUER_VAR=$URI" >> "$GITHUB_STEP_SUMMARY"

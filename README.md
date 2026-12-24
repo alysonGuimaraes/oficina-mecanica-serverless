@@ -261,14 +261,14 @@ Para encerrar: `docker rm -f autogarage-db-func`.
 
 ### Deploy
 
-Ainda não feito. Faltam, no repositório de infraestrutura: a conta de serviço da função, o VPC Access Connector, as permissões de `secretAccessor` nos dois segredos, a permissão de invocação para a conta do Gateway e o usuário somente leitura restrito a `customers`. Depois disso, o deploy segue a forma:
+O deploy é feito pelo workflow `deploy-functions.yml` (acionamento manual, escolhendo `auth-customer` ou `auth-employee`). Ele roda os testes unitários, implanta a função na região `GCP_REGION` e grava a URL da própria função em `CUSTOMER_TOKEN_ISSUER` ou `EMPLOYEE_TOKEN_ISSUER`.
 
-```bash
-gcloud functions deploy auth-customer --gen2 --runtime=python315 --region=us-central1 \
-  --source=. --entry-point=auth_customer --trigger-http --no-allow-unauthenticated \
-  --service-account=<conta-da-funcao> --vpc-connector=<conector> --egress-settings=private-ranges-only \
-  --set-env-vars=CUSTOMER_TOKEN_ISSUER=<url>,DB_HOST=<ip-privado>,CUSTOMER_JWT_KEY_SECRET=<recurso>,DB_PASSWORD_SECRET=<recurso>
-```
+Pré-requisitos, já criados pelos repositórios de infra e de banco:
+
+- a conta de serviço `auth-customer` ou `auth-employee`, o VPC Access Connector `autogarage-connector` e as permissões de `secretAccessor` nos secrets da chave e do pepper (infra);
+- os secrets de senha dos usuários `autogarage_customer_auth` e `autogarage_employee_auth` (banco).
+
+Depois do deploy, a função de cliente só é chamada pelo Gateway, com token de identidade. Sem acesso público.
 
 ### Pendências desta função
 
