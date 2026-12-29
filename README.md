@@ -77,6 +77,49 @@ O token traz `iss` (a URL da própria função), `aud = autogarage-api`, `sub` (
 
 A entrada da função é `auth_employee`. Os segredos aceitam o formato `env://NOME` apenas para teste local, como na `auth_customer`.
 
+### `send_notifications`: envio das notificações da outbox
+
+Lê a tabela `outbox` da API, envia cada mensagem pendente pela API do Brevo e registra o resultado. Quem chama é o Cloud Scheduler, com identidade de serviço. A função não tem acesso público.
+
+| Item | Valor |
+|---|---|
+| Entrada | `POST` sem corpo. Cada chamada processa um lote |
+| Sucesso | `200` com `{"claimed", "sent", "failed"}` |
+| Método diferente de `POST` | `405` |
+
+**Fluxo do lote**
+
+1. Reserva até `OUTBOX_BATCH_SIZE` linhas com `Sent = false`, `Attempts < OUTBOX_MAX_ATTEMPTS` e `NextAttemptAt <= now()`, com `FOR UPDATE SKIP LOCKED`. Cada linha reservada recebe um lease de `OUTBOX_LEASE_SECONDS` em `NextAttemptAt`.
+2. Envia cada linha com `POST https://api.brevo.com/v3/smtp/email` (timeout de 5 s).
+3. Aceito pelo Brevo: `Sent = true` e `SentAt`.
+4. Falha: `Attempts` sobe, `LastError` recebe a causa e `NextAttemptAt` avança em 2, 4, 8... minutos, até uma hora. Depois de `OUTBOX_MAX_ATTEMPTS` tentativas, a linha para de ser reservada e fica com `Sent = false`.
+
+**Entrega pelo menos uma vez.** Se a função cair depois do envio aceito e antes de gravar `Sent = true`, a linha volta quando o lease expira e a mensagem é enviada de novo.
+
+**Dados e acesso**
+
+- Conecta como `autogarage_notifier`, que só lê e atualiza `outbox` (sem inserção). A senha vem do Secret Manager (`autogarage-db-notifier-password`).
+- A chave do Brevo é variável de ambiente (`BREVO_API_KEY`), preenchida no deploy a partir do secret do GitHub `EMAIL_SENDER_API_KEY`, como era na API. Ela não aparece em log nem em mensagem de erro.
+- Nenhum destinatário, título ou corpo vai para log ou para `LastError`. Erros inesperados guardam só o nome do tipo da exceção.
+
+**Configuração (variáveis de ambiente)**
+
+| Variável | Obrigatória | Descrição |
+|---|---|---|
+| `DB_HOST` | sim | IP privado do Cloud SQL |
+| `DB_PASSWORD_SECRET` | sim | Recurso do Secret Manager com a senha de `autogarage_notifier` (`env://NOME` só para teste local) |
+| `BREVO_API_KEY` | sim | Chave da API do Brevo. Não pode conter vírgula, porque o deploy a passa em `--set-env-vars` |
+| `BREVO_FROM_EMAIL` | sim | Remetente verificado no Brevo |
+| `BREVO_FROM_NAME` | não (padrão `AutoGarage`) | Nome do remetente |
+| `OUTBOX_BATCH_SIZE` | não (padrão 20) | Linhas por chamada |
+| `OUTBOX_MAX_ATTEMPTS` | não (padrão 5) | Tentativas antes de parar de reservar a linha |
+| `OUTBOX_LEASE_SECONDS` | não (padrão 300) | Tempo que uma linha reservada fica fora de nova reserva |
+| `DB_PORT` | não (padrão 5432) | Porta do banco |
+| `DB_NAME` | não (padrão `autogarage`) | Nome do banco |
+| `DB_USER` | não (padrão `autogarage_notifier`) | Usuário do banco |
+
+**Saída para a internet.** O Brevo é público, então a função usa `--egress-settings=all-traffic` pelo VPC Access Connector e precisa de Cloud NAT na sub-rede do connector. O timeout é de 300 s.
+
 ### Estrutura
 
 ```
@@ -261,19 +304,20 @@ Para encerrar: `docker rm -f autogarage-db-func`.
 
 ### Deploy
 
-O deploy é feito pelo workflow `deploy-functions.yml` (acionamento manual, escolhendo `auth-customer` ou `auth-employee`). Ele roda os testes unitários, implanta a função na região `GCP_REGION` e grava a URL da própria função em `CUSTOMER_TOKEN_ISSUER` ou `EMPLOYEE_TOKEN_ISSUER`.
+O deploy é feito pelo workflow `deploy-functions.yml` (acionamento manual, escolhendo `auth-customer`, `auth-employee` ou `send-notifications`). Ele roda os testes unitários, implanta a função na região `GCP_REGION` e, nas funções de autenticação, grava a URL da própria função em `CUSTOMER_TOKEN_ISSUER` ou `EMPLOYEE_TOKEN_ISSUER`.
 
 Pré-requisitos, já criados pelos repositórios de infra e de banco:
 
 - a conta de serviço `auth-customer` ou `auth-employee`, o VPC Access Connector `autogarage-connector` e as permissões de `secretAccessor` nos secrets da chave e do pepper (infra);
-- os secrets de senha dos usuários `autogarage_customer_auth` e `autogarage_employee_auth` (banco).
+- os secrets de senha dos usuários `autogarage_customer_auth`, `autogarage_employee_auth` e `autogarage_notifier` (banco);
+- para `send-notifications`: a conta de serviço `send-notifications`, o secret `autogarage-db-notifier-password` com acesso da conta, o Cloud NAT na sub-rede do connector e os secrets do GitHub `EMAIL_SENDER_API_KEY` e a variável `EMAIL_SENDER_FROM_EMAIL` (infra e configuração do GitHub).
 
 Depois do deploy, a função de cliente só é chamada pelo Gateway, com token de identidade. Sem acesso público.
 
 ### Pendências desta função
 
 - **Permissão do usuário somente leitura:** o `grants.sql` do repositório de banco dá `SELECT` em todas as tabelas. A permissão deve ser restringida a `customers`. Corrigir antes do deploy.
-- **Notificações:** a função de envio ainda não existe. Depende da tabela `outbox` na API.
+- **Agendamento:** o Cloud Scheduler que chama `send-notifications` a cada minuto ainda não existe. Entra no Terraform do infra, junto com a conta de serviço da função.
 
 ## Licença
 
